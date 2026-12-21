@@ -4,6 +4,7 @@
 //
 //   bun routes                  # the default area (south and central England)
 //   bun routes --tile 1         # smaller Overpass queries, if the server keeps timing out
+//   bun routes --offline        # build routes.json from the tiles already downloaded
 //
 // Overpass is a shared, free service: this runs one query at a time and backs off when busy.
 
@@ -18,12 +19,15 @@ const args = process.argv.slice(2);
 const tileArg = args.indexOf("--tile");
 const TILE = tileArg >= 0 ? Number(args[tileArg + 1]) : 1;
 const FRESH = args.includes("--force");
+const OFFLINE = args.includes("--offline");
+// Tiles are fetched nearest-first from here (central London), so the useful ones arrive first.
+const CENTRE = [51.51, -0.13];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function overpass(query) {
+async function overpass(query, attempts) {
   let wait = 15_000;
-  for (let attempt = 1; attempt <= 20; attempt++) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     const server = SERVERS[(attempt - 1) % SERVERS.length];
     try {
       const res = await fetch(server, {
@@ -40,11 +44,12 @@ async function overpass(query) {
       throw new Error(`${res.status} ${text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 160)}`);
     } catch (err) {
       console.warn(`  attempt ${attempt} on ${new URL(server).host} failed: ${err.message}`);
+      if (attempt === attempts) break;
       await sleep(wait);
       wait = Math.min(wait * 2, 120_000);
     }
   }
-  throw new Error("Overpass kept failing; try again later or with a smaller --tile");
+  throw new Error("Overpass kept failing");
 }
 
 function tiles() {
@@ -52,7 +57,8 @@ function tiles() {
   for (let s = AREA.south; s < AREA.north; s += TILE)
     for (let w = AREA.west; w < AREA.east; w += TILE)
       out.push([s, w, Math.min(s + TILE, AREA.north), Math.min(w + TILE, AREA.east)].map((n) => +n.toFixed(3)));
-  return out;
+  const d = ([s, w, n, e]) => ((s + n) / 2 - CENTRE[0]) ** 2 + (((w + e) / 2 - CENTRE[1]) * 0.62) ** 2;
+  return out.sort((a, b) => d(a) - d(b));
 }
 
 // --- geometry helpers -------------------------------------------------------------------------
@@ -183,23 +189,51 @@ function summarise(rel) {
 
 await Bun.$`mkdir -p ${CACHE_DIR.pathname}`;
 const byId = new Map();
-const list = tiles();
-for (const [i, [s, w, n, e]] of list.entries()) {
-  const cacheFile = Bun.file(new URL(`${s}_${w}_${TILE}.json`, CACHE_DIR));
-  let json;
+let skipped = 0;
+
+// International E-paths are left out: they cross the continent, so each one would come back in
+// full with every tile, and in Britain they follow national trails that are already included.
+const query = (s, w, n, e) =>
+  `[out:json][timeout:300][maxsize:1073741824];relation["type"="route"]["route"~"^(hiking|foot|walking)$"]["network"!="iwn"](${s},${w},${n},${e});out geom;`;
+
+// Fetches one box, splitting it into quarters if Overpass keeps failing on it.
+async function fetchBox([s, w, n, e], label) {
+  const size = +(n - s).toFixed(3);
+  const cacheFile = Bun.file(new URL(`${s}_${w}_${size}.json`, CACHE_DIR));
   if (!FRESH && (await cacheFile.exists())) {
-    json = await cacheFile.json();
-    console.log(`tile ${i + 1}/${list.length} (${s},${w}) cached`);
-  } else {
-    console.log(`tile ${i + 1}/${list.length} (${s},${w}) fetching…`);
-    json = await overpass(
-      `[out:json][timeout:300][maxsize:1073741824];relation["type"="route"]["route"~"^(hiking|foot|walking)$"](${s},${w},${n},${e});out geom;`,
-    );
+    console.log(`tile ${label} (${s},${w}) cached`);
+    return (await cacheFile.json()).elements;
+  }
+  if (OFFLINE) {
+    console.log(`tile ${label} (${s},${w}) not downloaded yet, skipped`);
+    return [];
+  }
+  console.log(`tile ${label} (${s},${w}) fetching…`);
+  try {
+    const json = await overpass(query(s, w, n, e), size > 0.25 ? 4 : 20);
     await Bun.write(cacheFile, JSON.stringify(json));
     await sleep(5000);
+    return json.elements;
+  } catch {
+    if (size <= 0.25) {
+      console.log(`tile ${label} (${s},${w}) kept failing, skipped (run bun routes again later)`);
+      skipped++;
+      return [];
+    }
+    const ms = +((s + n) / 2).toFixed(3);
+    const mw = +((w + e) / 2).toFixed(3);
+    console.log(`tile ${label} splitting into quarters`);
+    const out = [];
+    for (const [q, box] of [[s, w, ms, mw], [s, mw, ms, e], [ms, w, n, mw], [ms, mw, n, e]].entries())
+      out.push(...(await fetchBox(box, `${label}.${q + 1}`)));
+    return out;
   }
-  for (const rel of json.elements) if (!byId.has(rel.id)) byId.set(rel.id, rel);
 }
+
+const list = tiles();
+for (const [i, box] of list.entries())
+  for (const rel of await fetchBox(box, `${i + 1}/${list.length}`))
+    if (rel.tags?.network !== "iwn" && !byId.has(rel.id)) byId.set(rel.id, rel);
 
 const routes = [];
 for (const rel of byId.values()) {
@@ -216,4 +250,5 @@ await Bun.write(
     routes,
   }),
 );
+if (skipped) console.log(`${skipped} small tiles were skipped; run bun routes again to fill them in.`);
 console.log(`Wrote ${routes.length} routes to data/routes.json (${(Bun.file(OUT).size / 1e6).toFixed(1)} MB)`);
