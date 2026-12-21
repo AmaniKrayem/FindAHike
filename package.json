@@ -6,7 +6,7 @@
   "scripts": {
     "start": "bun server.js",
     "download": "curl -fL -C - -o data/great-britain-latest.osm.pbf https://download.geofabrik.de/europe/great-britain-latest.osm.pbf",
-    "extract": ".venv/bin/python scripts/extract-routes.py data/great-britain-latest.osm.pbf && bun scripts/fetch-routes.js --osm",
+    "extract": ".venv/bin/python scripts/extract-routes.py data/great-britain-latest.osm.pbf && .venv/bin/python scripts/extract-features.py data/great-britain-latest.osm.pbf && bun scripts/fetch-routes.js --osm",
     "routes": "bun scripts/fetch-routes.js"
   }
 }

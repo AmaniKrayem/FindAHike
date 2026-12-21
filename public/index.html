@@ -59,6 +59,16 @@
       <label class="field"><span>to (km)</span><input id="maxKm" type="number" min="1" step="1" value="25"></label>
     </div>
 
+    <div class="row">
+      <label class="field"><span>Climb from (m)</span><input id="minUp" type="number" min="0" step="50" placeholder="0"></label>
+      <label class="field"><span>to (m)</span><input id="maxUp" type="number" min="0" step="50" placeholder="any"></label>
+    </div>
+
+    <fieldset class="field passes">
+      <span>Passes</span>
+      <div id="passes" class="chips"></div>
+    </fieldset>
+
     <div class="checks">
       <label><input id="circular" type="checkbox"> Circular only</label>
       <label><input id="dry" type="checkbox"> Hide rainy ones</label>
@@ -78,6 +88,8 @@
         <option value="weather">Best weather</option>
         <option value="length">Shortest</option>
         <option value="lengthDesc">Longest</option>
+        <option value="flat">Least climb</option>
+        <option value="hilly">Most climb</option>
       </select>
     </label>
   </div>
@@ -86,7 +98,8 @@
   <footer>
     Routes © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors ·
     Travel times by <a href="https://traveltime.com">TravelTime</a> ·
-    Weather by <a href="https://open-meteo.com">Open-Meteo</a>
+    Weather by <a href="https://open-meteo.com">Open-Meteo</a> (Met Office UKV) ·
+    Heights from SRTM via <a href="https://registry.opendata.aws/terrain-tiles/">AWS Terrain Tiles</a>
   </footer>
 </aside>
 <main id="map"></main>

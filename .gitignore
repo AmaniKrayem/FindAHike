@@ -5,3 +5,4 @@ data/.overpass-cache/
 data/*.osm.pbf
 data/.osm-routes.json
 .venv/
+data/.dem/

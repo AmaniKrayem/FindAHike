@@ -11,6 +11,11 @@ weather will be on the day.
   them is in range, and its time is the quickest one.
 - **Weather** comes from [Open-Meteo](https://open-meteo.com/) (no key needed). Forecasts go 16
   days ahead.
+- **Climb and height** come from SRTM 30 m terrain data
+  ([AWS Open Data](https://registry.opendata.aws/terrain-tiles/)), sampled every 50 m along each
+  route. Climbs come out a little under published figures (the data smooths small ups and downs).
+- **What a route passes** (beaches, coast, lakes, rivers, waterfalls, summits, viewpoints,
+  castles, pubs, cafés) is matched from OpenStreetMap: anything within 100–300 m of the route.
 - **AllTrails** has no public API, so each route links to AllTrails instead: "AllTrails nearby"
   opens its map over the route's area, and "Find on AllTrails" searches for the route by name.
   Both open in your normal browser, where you're signed in to AllTrails+.
@@ -34,7 +39,7 @@ the routes with [pyosmium](https://osmcode.org/pyosmium/):
 ```sh
 python3 -m venv .venv && .venv/bin/pip install osmium   # once
 bun run download      # data/great-britain-latest.osm.pbf (gitignored; delete it afterwards if you like)
-bun run extract       # → data/.osm-routes.json → data/routes.json, a few minutes
+bun run extract       # routes, what they pass, climb (downloads ~70 terrain tiles once) → data/routes.json
 ```
 
 `bun routes` can also fetch them from the public Overpass API instead, for the area at the top of
@@ -58,6 +63,8 @@ treats anything more than 15 minutes from a stop as unreachable.
 server.js                 Serves the page, proxies TravelTime with the key from .env (localhost only)
 public/                   The page: index.html, app.js, style.css (Leaflet map from unpkg)
 scripts/extract-routes.py Routes out of a Geofabrik .osm.pbf → data/.osm-routes.json
+scripts/extract-features.py What each route passes → data/.osm-features.json
+scripts/elevation.js      Heights from SRTM tiles (data/.dem/)
 scripts/fetch-routes.js   → data/routes.json (from that file with --osm, or from Overpass)
 data/routes.json          The routes: name, length, circular, access points, simplified line
 ```

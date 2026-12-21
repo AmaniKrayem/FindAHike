@@ -54,7 +54,20 @@ function nextSaturday() {
   return d.toISOString().slice(0, 10);
 }
 
+// Things a route can pass, from OpenStreetMap (see scripts/extract-features.py).
+const FEATURES = {
+  beach: ["🏖️", "Beach"], coast: ["🌊", "Coast"], lake: ["🏞️", "Lake"], river: ["🛶", "River"], waterfall: ["💦", "Waterfall"],
+  summit: ["⛰️", "Summit"], viewpoint: ["🔭", "Viewpoint"], castle: ["🏰", "Castle"], pub: ["🍺", "Pub"], cafe: ["☕", "Café"],
+};
+$("passes").innerHTML = Object.entries(FEATURES)
+  .map(([k, [e, l]]) => `<label class="chip"><input type="checkbox" value="${k}"> ${e} ${l}</label>`)
+  .join("");
+
 const prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+for (const k of prefs.passes ?? []) {
+  const box = document.querySelector(`#passes input[value="${k}"]`);
+  if (box) box.checked = true;
+}
 for (const [id, v] of Object.entries(prefs)) {
   const el = $(id);
   if (!el) continue;
@@ -66,11 +79,11 @@ $("date").min = new Date().toISOString().slice(0, 10);
 
 function savePrefs() {
   const p = {};
-  for (const id of ["time", "mode", "walk", "max", "minKm", "maxKm", "circular", "dry", "daylight", "sort"]) {
+  for (const id of ["time", "mode", "walk", "max", "minKm", "maxKm", "minUp", "maxUp", "circular", "dry", "daylight", "sort"]) {
     const el = $(id);
     p[id] = el.type === "checkbox" ? el.checked : el.value;
   }
-  Object.assign(p, { wx: prefs.wx, basemap: prefs.basemap, oneColour: prefs.oneColour });
+  Object.assign(p, { wx: prefs.wx, basemap: prefs.basemap, oneColour: prefs.oneColour, passes: wantedFeatures() });
   localStorage.setItem(PREFS_KEY, JSON.stringify(p));
 }
 
@@ -159,7 +172,12 @@ $("search").addEventListener("submit", async (e) => {
   }
 });
 
-for (const id of ["sort", "minKm", "maxKm", "circular", "dry", "daylight"])
+const wantedFeatures = () => [...document.querySelectorAll("#passes input:checked")].map((b) => b.value);
+$("passes").addEventListener("change", () => {
+  savePrefs();
+  if (lastQuery) render();
+});
+for (const id of ["sort", "minKm", "maxKm", "minUp", "maxUp", "circular", "dry", "daylight"])
   $(id).addEventListener("change", () => {
     savePrefs();
     if (lastQuery) render();
@@ -289,9 +307,13 @@ function colourFor(minutes) {
 function render() {
   const minKm = +$("minKm").value || 0;
   const maxKm = +$("maxKm").value || Infinity;
+  const wanted = wantedFeatures();
   const list = results.filter((r) => {
     if (r.lengthKm < minKm || r.lengthKm > maxKm) return false;
     if ($("circular").checked && !r.circular) return false;
+    if ($("minUp").value && (r.ascent ?? 0) < +$("minUp").value) return false;
+    if ($("maxUp").value && (r.ascent ?? Infinity) > +$("maxUp").value) return false;
+    if (!wanted.every((k) => r.features?.[k])) return false;
     if ($("dry").checked && r.weather && (r.weather.rainChance > 60 || r.weather.rainMm > 2)) return false;
     if ($("daylight").checked && r.weather && finishTime(r) > new Date(r.weather.sunset)) return false;
     return true;
@@ -301,6 +323,8 @@ function render() {
     weather: (a, b) => (b.weather?.score ?? 0) - (a.weather?.score ?? 0) || a.minutes - b.minutes,
     length: (a, b) => a.lengthKm - b.lengthKm,
     lengthDesc: (a, b) => b.lengthKm - a.lengthKm,
+    flat: (a, b) => (a.ascent ?? Infinity) - (b.ascent ?? Infinity),
+    hilly: (a, b) => (b.ascent ?? -1) - (a.ascent ?? -1),
   };
   list.sort(sorters[$("sort").value]);
 
@@ -347,6 +371,8 @@ function card(r) {
       ${r.network === "nwn" || r.network === "iwn" ? "<span>National trail: pick a section</span>" : ""}
       ${r.operator ? `<span class="muted">${esc(r.operator)}</span>` : ""}
     </div>
+    ${r.ascent != null ? `<div class="facts elev"><span title="Total climb (the harder direction, for a linear route)">↗ ${r.ascent.toLocaleString()} m climb</span><span class="muted">${r.lowest}–${r.highest} m high</span>${profile(r)}</div>` : ""}
+    ${passes(r)}
     <div class="weather">${weather}</div>
     <div class="facts muted">
       <span>About ${fmtMins(Math.round((r.lengthKm / WALK_KMH) * 60))} walking</span>
@@ -362,6 +388,27 @@ function card(r) {
       ${r.website ? `<a href="${esc(r.website)}" target="_blank" rel="noopener">Website</a>` : ""}
     </nav>
   </li>`;
+}
+
+// A small elevation profile of the main line.
+function profile(r) {
+  const p = r.profile;
+  if (!p) return "";
+  const [lo, hi] = [Math.min(...p), Math.max(...p, Math.min(...p) + 50)];
+  const pts = p.map((h, i) => `${(i / (p.length - 1)) * 100},${22 - ((h - lo) / (hi - lo)) * 20}`).join(" ");
+  return `<svg class="profile" viewBox="0 0 100 24" preserveAspectRatio="none" aria-label="Elevation profile, ${lo}–${hi} m"><polygon points="0,24 ${pts} 100,24"/><polyline points="${pts}"/></svg>`;
+}
+
+function passes(r) {
+  if (!r.features) return "";
+  const items = Object.entries(FEATURES)
+    .filter(([k]) => r.features[k])
+    .map(([k, [e, l]]) => {
+      const [n, names] = r.features[k];
+      const tip = `${l}${n > 1 ? ` ×${n}` : ""}${names.length ? `: ${names.join(", ")}${n > names.length ? "…" : ""}` : ""}`;
+      return `<span class="pass" title="${esc(tip)}">${e}${n > 1 ? `<small>${n}</small>` : ""}</span>`;
+    });
+  return items.length ? `<div class="passes-row">${items.join("")}</div>` : "";
 }
 
 $("results").addEventListener("click", (e) => {

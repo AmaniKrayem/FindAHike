@@ -4,10 +4,13 @@
 //   bun routes --osm            # from data/.osm-routes.json, made by scripts/extract-routes.py
 //                               # from a Geofabrik extract (the reliable way; see the README)
 //   bun routes                  # from the Overpass API instead, for the AREA below
+//   --no-elevation              # skip climb/height (otherwise SRTM tiles go in data/.dem/)
 //   bun routes --tile 1         # smaller Overpass queries, if the server keeps timing out
 //   bun routes --offline        # build routes.json from the tiles already downloaded
 //
 // Overpass is a shared, free service: this runs one query at a time and backs off when busy.
+
+import { fetchTiles, height } from "./elevation.js";
 
 const AREA = { south: 50.5, west: -3.5, north: 53.6, east: 1.9 };
 const SERVERS = [
@@ -189,7 +192,60 @@ function summarise(rel) {
     bbox: [s, w, nn, e].map((x) => +x.toFixed(5)),
     access: access.map(round),
     lines: lines.slice(0, 20).map((l) => simplify(l, tol).map(round)),
+    full: lines, // full-resolution, for elevation; dropped before writing
   };
+}
+
+// --- elevation ---------------------------------------------------------------------------------
+
+// Heights every ~50 m along a line.
+function sample(line, stepKm = 0.05) {
+  const out = [];
+  let carry = 0;
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1], line[i]];
+    const d = km(a, b);
+    for (let t = carry; t < d; t += stepKm) {
+      const f = d ? t / d : 0;
+      out.push(height(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f));
+    }
+    carry = (carry - d) % stepKm;
+    if (carry < 0) carry += stepKm;
+  }
+  out.push(height(...line.at(-1)));
+  return out.filter((h) => h != null);
+}
+
+// Climb and descent, smoothed over three samples and counting only rises of more than 5 m, which
+// keeps radar noise in the terrain data from adding up.
+function climb(hs) {
+  const sm = hs.map((_, i) => (hs[Math.max(0, i - 1)] + hs[i] + hs[Math.min(hs.length - 1, i + 1)]) / 3);
+  let [up, down, ref] = [0, 0, sm[0]];
+  for (const h of sm) {
+    if (h - ref > 5) [up, ref] = [up + h - ref, h];
+    else if (ref - h > 5) [down, ref] = [down + ref - h, h];
+  }
+  return [up, down];
+}
+
+function addElevation(r) {
+  let [up, down, hi, lo] = [0, 0, -Infinity, Infinity];
+  for (const line of r.full.slice(0, 20)) {
+    const hs = sample(line);
+    if (hs.length < 2) continue;
+    const [u, d] = climb(hs);
+    up += u;
+    down += d;
+    for (const h of hs) [hi, lo] = [Math.max(hi, h), Math.min(lo, h)];
+  }
+  if (hi === -Infinity) return;
+  // A linear route's climb depends on which way you walk it, so take the harder direction.
+  r.ascent = Math.round(r.circular ? up : Math.max(up, down));
+  r.highest = Math.round(hi);
+  r.lowest = Math.round(lo);
+  // A 40-point profile of the main line, for the little chart on each card.
+  const hs = sample(r.full[0]);
+  if (hs.length > 1) r.profile = Array.from({ length: 40 }, (_, i) => Math.round(hs[Math.round((i * (hs.length - 1)) / 39)]));
 }
 
 // --- main -------------------------------------------------------------------------------------
@@ -260,6 +316,24 @@ for (const rel of byId.values()) {
   rel.members = null; // free the geometry as we go
   if (r && r.lengthKm >= 1) routes.push(r);
 }
+if (!args.includes("--no-elevation")) {
+  await fetchTiles(routes.map((r) => r.bbox));
+  // Work through the routes tile by tile, so few tiles need to be in memory at once.
+  const tileOf = (r) => `${Math.floor(r.full[0][0][0])},${Math.floor(r.full[0][0][1])}`;
+  routes.sort((a, b) => tileOf(a).localeCompare(tileOf(b)));
+  routes.forEach((r, i) => {
+    addElevation(r);
+    if ((i + 1) % 500 === 0) console.log(`  elevation: ${i + 1}/${routes.length}`);
+  });
+}
+for (const r of routes) delete r.full;
+
+// What each route passes (beaches, lakes, pubs…), from scripts/extract-features.py.
+const FEATURES_FILE = Bun.file(new URL("../data/.osm-features.json", import.meta.url));
+if (FROM_OSM && (await FEATURES_FILE.exists())) {
+  const features = await FEATURES_FILE.json();
+  for (const r of routes) if (features[r.id]) r.features = features[r.id];
+} else if (FROM_OSM) console.log("No data/.osm-features.json: run scripts/extract-features.py for beaches, lakes, pubs and so on.");
 routes.sort((a, b) => a.id - b.id);
 await Bun.write(
   OUT,
