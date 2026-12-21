@@ -1,0 +1,10 @@
+{
+  "name": "find-a-hike",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "scripts": {
+    "start": "bun server.js",
+    "routes": "bun scripts/fetch-routes.js"
+  }
+}

@@ -1,0 +1,62 @@
+# Find a hike
+
+A page that runs on your own computer and finds walking routes you can reach from home. It shows
+how long each one takes to get to (by public transport, train, car, bike or on foot) and what the
+weather will be on the day.
+
+- **Routes** are OpenStreetMap's walking and hiking routes (`route=hiking|foot|walking` relations)
+  across southern and central England, from the Dorset coast to the Peak District.
+- **Travel times** come from [TravelTime](https://traveltime.com/). Each route has a few access
+  points (both ends, plus points along longer routes). A route counts as reachable if any of
+  them is in range, and its time is the quickest one.
+- **Weather** comes from [Open-Meteo](https://open-meteo.com/) (no key needed). Forecasts go 16
+  days ahead.
+- **AllTrails** has no public API, so each route links to AllTrails instead: "AllTrails nearby"
+  opens its map over the route's area, and "Find on AllTrails" searches for the route by name.
+  Both open in your normal browser, where you're signed in to AllTrails+.
+
+Your address never goes in the repo. You type it into the page, which keeps it in your browser's
+local storage, and the local server sends it only to TravelTime.
+
+## Setup
+
+You need [Bun](https://bun.sh) and a TravelTime API key. The free key allows 120 searches a
+minute; one hike search uses a few.
+
+1. Get an app ID and key from <https://account.traveltime.com/>.
+2. `cp .env.example .env` and fill both in. `.env` is gitignored.
+3. `bun start` and open <http://localhost:3000>.
+
+`data/routes.json` comes with the repo. To refresh it from OpenStreetMap:
+
+```sh
+bun routes            # reuses tiles it has already downloaded (data/.overpass-cache/)
+bun routes --force    # downloads every tile again
+```
+
+The script uses the public Overpass API, which is often busy. It backs off and retries, so it can
+take a while. You can change the area at the top of `scripts/fetch-routes.js`.
+
+## Using it
+
+1. Type your address and pick it from the suggestions.
+2. Choose the day, when you're leaving, how you're getting there and your longest travel time.
+   TravelTime allows up to 4 hours, and has public transport timetables for about the next two
+   weeks.
+3. Filter by length, circular routes, dry weather, or whether you'll finish before sunset
+   (assuming you walk 4 km/h). Click a route to see it on the map and get the journey there.
+
+"Walk to the trail" sets how far TravelTime lets you walk from the last stop. Without it, it
+treats anything more than 15 minutes from a stop as unreachable.
+
+## Files
+
+```
+server.js                 Serves the page, proxies TravelTime with the key from .env (localhost only)
+public/                   The page: index.html, app.js, style.css (Leaflet map from unpkg)
+scripts/fetch-routes.js   bun routes: OpenStreetMap routes → data/routes.json
+data/routes.json          The routes: name, length, circular, access points, simplified line
+```
+
+Route data © OpenStreetMap contributors, available under the
+[Open Database Licence](https://www.openstreetmap.org/copyright).

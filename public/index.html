@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find a hike</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<aside id="panel">
+  <header>
+    <h1>Find a hike</h1>
+    <p class="sub">Walking routes you can reach, with the weather on the day.</p>
+  </header>
+
+  <form id="search" autocomplete="off">
+    <label class="field">
+      <span>From</span>
+      <div class="from">
+        <input id="from" placeholder="Your address or postcode" required>
+        <ul id="suggestions" hidden></ul>
+      </div>
+      <small id="fromSaved" class="hint"></small>
+    </label>
+
+    <div class="row">
+      <label class="field"><span>Date</span><input id="date" type="date" required></label>
+      <label class="field"><span>Leave at</span><input id="time" type="time" value="08:30" required></label>
+    </div>
+
+    <div class="row">
+      <label class="field"><span>Getting there</span>
+        <select id="mode">
+          <option value="public_transport">Public transport</option>
+          <option value="train">Train only</option>
+          <option value="driving+train">Drive to a station, then train</option>
+          <option value="driving">Driving</option>
+          <option value="cycling">Cycling</option>
+          <option value="walking">Walking</option>
+        </select>
+      </label>
+      <label class="field" id="walkField"><span>Walk to the trail</span>
+        <select id="walk">
+          <option value="15">Up to 15 min</option>
+          <option value="20" selected>Up to 20 min</option>
+          <option value="30">Up to 30 min</option>
+        </select>
+      </label>
+    </div>
+
+    <label class="field">
+      <span>Travel time <output id="maxOut">2 h</output></span>
+      <input id="max" type="range" min="30" max="240" step="15" value="120">
+    </label>
+
+    <div class="row">
+      <label class="field"><span>Length from (km)</span><input id="minKm" type="number" min="0" step="1" value="5"></label>
+      <label class="field"><span>to (km)</span><input id="maxKm" type="number" min="1" step="1" value="25"></label>
+    </div>
+
+    <div class="checks">
+      <label><input id="circular" type="checkbox"> Circular only</label>
+      <label><input id="dry" type="checkbox"> Hide rainy ones</label>
+      <label><input id="daylight" type="checkbox" checked> Finish before sunset</label>
+    </div>
+
+    <button id="go" type="submit">Find hikes</button>
+  </form>
+
+  <div id="status" role="status"></div>
+
+  <div class="results-head" hidden>
+    <span id="count"></span>
+    <label>Sort
+      <select id="sort">
+        <option value="time">Quickest to reach</option>
+        <option value="weather">Best weather</option>
+        <option value="length">Shortest</option>
+        <option value="lengthDesc">Longest</option>
+      </select>
+    </label>
+  </div>
+  <ol id="results"></ol>
+
+  <footer>
+    Routes © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors ·
+    Travel times by <a href="https://traveltime.com">TravelTime</a> ·
+    Weather by <a href="https://open-meteo.com">Open-Meteo</a>
+  </footer>
+</aside>
+<main id="map"></main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/app.js" type="module"></script>
+</body>
+</html>
