@@ -49,12 +49,26 @@ const MAX_KMH = { walking: 6, cycling: 25, driving: 110, "driving+train": 160 };
 
 const cache = new Map();
 
-async function travelTimes({ home, mode, departure, maxMinutes, walkMinutes }) {
+async function travelTimes(q) {
+  const { home, mode, departure, maxMinutes, walkMinutes, walkKmh = 4, minKm = 0, maxKm = 1e9 } = q;
   if (!MODES.has(mode)) throw Object.assign(new Error(`Unknown mode ${mode}`), { status: 400 });
   const travelTime = Math.min(14400, Math.max(600, Math.round(maxMinutes * 60)));
-  const cacheKey = JSON.stringify([home.lat.toFixed(4), home.lng.toFixed(4), mode, departure, travelTime, walkMinutes]);
-  if (cache.has(cacheKey)) return cache.get(cacheKey);
+  const outKey = JSON.stringify([home.lat.toFixed(4), home.lng.toFixed(4), mode, departure, travelTime, walkMinutes]);
+  const fullKey = JSON.stringify([outKey, walkKmh, minKm, maxKm]);
+  if (cache.has(fullKey)) return cache.get(fullKey);
+  if (!cache.has(outKey)) cache.set(outKey, await outward({ home, mode, departure, travelTime, walkMinutes }));
+  const { checkedPoints, hits: outHits, best: outBest, outTo, locations, transportation } = cache.get(outKey);
 
+  // Copy, since the trips home depend on the length range and walking pace.
+  const best = Object.fromEntries(Object.entries(outBest).map(([k, v]) => [k, { ...v }]));
+  const all = (await loadRoutes()).filter((r) => r.lengthKm >= minKm && r.lengthKm <= maxKm);
+  const backHits = await returnTrips({ all, outTo, best, locations, departure, travelTime, transportation, walkKmh });
+  const out = { checkedPoints, hits: outHits + backHits, times: best, linearChecked: [minKm, maxKm] };
+  cache.set(fullKey, out);
+  return out;
+}
+
+async function outward({ home, mode, departure, travelTime, walkMinutes }) {
   const all = await loadRoutes();
   if (!all) throw Object.assign(new Error("No data/routes.json yet: run `bun routes` first."), { status: 500 });
 
@@ -72,6 +86,7 @@ async function travelTimes({ home, mode, departure, maxMinutes, walkMinutes }) {
 
   // Up to 2,000 destinations per search and 10 searches per request; each search is one "hit".
   const best = {};
+  const outTo = {}; // route id -> access point -> seconds
   let hits = 0;
   for (let i = 0; i < targets.length; i += 20000) {
     const chunk = targets.slice(i, i + 20000);
@@ -96,25 +111,86 @@ async function travelTimes({ home, mode, departure, maxMinutes, walkMinutes }) {
       for (const loc of result.locations ?? []) {
         const [routeId, point] = loc.id.split(":");
         const seconds = loc.properties?.[0]?.travel_time;
-        if (seconds != null && (!best[routeId] || seconds < best[routeId].seconds)) best[routeId] = { seconds, point: Number(point) };
+        if (seconds == null) continue;
+        (outTo[routeId] ??= {})[point] = seconds;
+        if (!best[routeId] || seconds < best[routeId].seconds) best[routeId] = { seconds, point: Number(point) };
       }
   }
 
-  const out = { checkedPoints: targets.length, hits, times: best };
-  cache.set(cacheKey, out);
-  return out;
+  return { checkedPoints: targets.length, hits, best, outTo, locations, transportation };
+}
+
+// Linear routes: you arrive at one end, walk, and go home from the other, so the trip home has to
+// fit the same limit, leaving after you finish. For each direction, TravelTime's arrival search
+// ("home by finish + limit, within the limit") says whether the far end works; its travel time
+// counts back from that deadline, so deadline - travel time is the latest you can leave.
+const SLOT = 30 * 60e3;
+async function returnTrips({ all, outTo, best, locations, departure, travelTime, transportation, walkKmh }) {
+  const start = new Date(departure).getTime();
+  const coords = new Map(locations.map((l) => [l.id, l.coords]));
+  const slots = new Map(); // finish slot (ms) -> Set of "route:end" ids to come home from
+  const plans = []; // [route, startEnd, otherEnd, slot]
+  for (const r of all) {
+    if (r.circular || !outTo[r.id]) continue;
+    const walkMs = (r.lengthKm / walkKmh) * 36e5;
+    for (const [s, e] of [["0", "1"], ["1", "0"]]) {
+      if (outTo[r.id][s] == null) continue;
+      const slot = Math.ceil((start + outTo[r.id][s] * 1000 + walkMs) / SLOT) * SLOT;
+      const id = `${r.id}:${e}`;
+      if (!coords.has(id)) coords.set(id, { lat: r.access[+e][0], lng: r.access[+e][1] });
+      if (!slots.has(slot)) slots.set(slot, new Set());
+      slots.get(slot).add(id);
+      plans.push([r, s, e, slot]);
+    }
+  }
+  const searches = [];
+  for (const [slot, ids] of slots) {
+    const list = [...ids];
+    for (let j = 0; j < list.length; j += 2000)
+      searches.push({
+        id: `${slot}|${j}`,
+        arrival_location_id: "home",
+        departure_location_ids: list.slice(j, j + 2000),
+        arrival_time: new Date(slot + travelTime * 1000).toISOString(),
+        travel_time: travelTime,
+        properties: ["travel_time"],
+        transportation,
+      });
+  }
+  const back = new Map(); // "slot|route:end" -> seconds
+  for (let i = 0; i < searches.length; i += 10) {
+    const batch = searches.slice(i, i + 10);
+    const ids = new Set(["home", ...batch.flatMap((b) => b.departure_location_ids)]);
+    const body = await traveltime("/time-filter", {
+      method: "POST",
+      body: JSON.stringify({ locations: [...ids].map((id) => ({ id, coords: coords.get(id) })), arrival_searches: batch }),
+    });
+    for (const result of body.results ?? []) {
+      const slot = result.search_id.split("|")[0];
+      for (const loc of result.locations ?? []) back.set(`${slot}|${loc.id}`, loc.properties?.[0]?.travel_time);
+    }
+  }
+  for (const [r, s, e, slot] of plans) {
+    const t = back.get(`${slot}|${r.id}:${e}`);
+    if (t == null) continue;
+    const out = outTo[r.id][s];
+    const trip = best[r.id].trip;
+    if (!trip || out < trip.out) best[r.id].trip = { start: +s, end: +e, out, leaveBy: new Date(slot + (travelTime - t) * 1000).toISOString(), finish: slot };
+  }
+  return searches.length;
 }
 
 // The journey to one point, with its legs, for a route's detail view.
-async function journey({ home, to, mode, departure, maxMinutes, walkMinutes }) {
+async function journey({ home, to, from, mode, departure, maxMinutes, walkMinutes }) {
+  // Normally home -> to; with `from`, the trip home from there (leaving at `departure`).
   const transportation = { type: mode };
   if (PT_MODES.has(mode) && walkMinutes) transportation.walking_time = Math.round(walkMinutes * 60);
   const body = await traveltime("/time-filter", {
     method: "POST",
     body: JSON.stringify({
       locations: [
-        { id: "home", coords: home },
-        { id: "to", coords: to },
+        { id: "home", coords: from ?? home },
+        { id: "to", coords: from ? home : to },
       ],
       departure_searches: [
         {

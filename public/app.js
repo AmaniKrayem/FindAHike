@@ -23,6 +23,7 @@ function setBasemap(id) {
 // Each route is drawn twice: a white casing underneath, so it stands out on any map.
 const casingLayer = L.layerGroup().addTo(map);
 const routeLayer = L.layerGroup().addTo(map);
+const endsLayer = L.layerGroup().addTo(map);
 const ONE_COLOUR = "#c026d3";
 let homeMarker = null;
 let selectedLayer = null;
@@ -79,7 +80,7 @@ $("date").min = new Date().toISOString().slice(0, 10);
 
 function savePrefs() {
   const p = {};
-  for (const id of ["time", "mode", "walk", "max", "minKm", "maxKm", "minUp", "maxUp", "circular", "dry", "daylight", "sort"]) {
+  for (const id of ["time", "mode", "walk", "max", "minKm", "maxKm", "minUp", "maxUp", "circular", "dry", "daylight", "roundtrip", "sort"]) {
     const el = $(id);
     p[id] = el.type === "checkbox" ? el.checked : el.value;
   }
@@ -150,6 +151,9 @@ $("search").addEventListener("submit", async (e) => {
     departure: departure.toISOString(),
     maxMinutes: +$("max").value,
     walkMinutes: +$("walk").value,
+    walkKmh: WALK_KMH,
+    minKm: +$("minKm").value || 0,
+    maxKm: +$("maxKm").value || 1e9,
   };
   $("go").disabled = true;
   status("Working out travel times…");
@@ -160,7 +164,13 @@ $("search").addEventListener("submit", async (e) => {
     lastQuery = { ...query, departureDate: departure };
     results = routes
       .filter((r) => body.times[r.id])
-      .map((r) => ({ ...r, minutes: Math.round(body.times[r.id].seconds / 60), point: r.access[body.times[r.id].point] }));
+      .map((r) => {
+        const t = body.times[r.id];
+        // A linear route with a workable trip home: arrive at one end, leave from the other.
+        if (!r.circular && t.trip)
+          return { ...r, minutes: Math.round(t.trip.out / 60), point: r.access[t.trip.start], end: r.access[t.trip.end], leaveBy: new Date(t.trip.leaveBy), trip: t.trip };
+        return { ...r, minutes: Math.round(t.seconds / 60), point: r.access[t.point], noReturn: !r.circular };
+      });
     status("Checking the weather…");
     await addWeather(results, $("date").value);
     status(`Checked ${body.checkedPoints.toLocaleString()} access points on ${routes.length.toLocaleString()} routes.`);
@@ -177,10 +187,17 @@ $("passes").addEventListener("change", () => {
   savePrefs();
   if (lastQuery) render();
 });
-for (const id of ["sort", "minKm", "maxKm", "minUp", "maxUp", "circular", "dry", "daylight"])
+for (const id of ["sort", "minUp", "maxUp", "circular", "dry", "daylight", "roundtrip"])
   $(id).addEventListener("change", () => {
     savePrefs();
     if (lastQuery) render();
+  });
+// Trips home are only worked out for routes in the length range, so a new range means asking again
+// (the outward times are cached on the server, so this is quick).
+for (const id of ["minKm", "maxKm"])
+  $(id).addEventListener("change", () => {
+    savePrefs();
+    if (lastQuery) $("search").requestSubmit();
   });
 
 // ---- weather (Open-Meteo, no key) -----------------------------------------------------------
@@ -311,6 +328,7 @@ function render() {
   const list = results.filter((r) => {
     if (r.lengthKm < minKm || r.lengthKm > maxKm) return false;
     if ($("circular").checked && !r.circular) return false;
+    if ($("roundtrip").checked && r.noReturn) return false;
     if ($("minUp").value && (r.ascent ?? 0) < +$("minUp").value) return false;
     if ($("maxUp").value && (r.ascent ?? Infinity) > +$("maxUp").value) return false;
     if (!wanted.every((k) => r.features?.[k])) return false;
@@ -335,6 +353,7 @@ function render() {
 
   routeLayer.clearLayers();
   casingLayer.clearLayers();
+  endsLayer.clearLayers();
   selectedLayer = null;
   for (const r of shown) {
     const casing = L.polyline(r.lines, { color: "#fff", weight: 6, opacity: 0.85, interactive: false });
@@ -378,6 +397,8 @@ function card(r) {
       <span>About ${fmtMins(Math.round((r.lengthKm / WALK_KMH) * 60))} walking</span>
       <span class="${late ? "late" : ""}">Done ~${clock(finish)}${w ? ` · sunset ${clock(new Date(w.sunset))}` : ""}</span>
     </div>
+    ${r.trip ? `<div class="facts muted"><span title="From the far end, any time between finishing and this gets you home within ${fmtMins(lastQuery.maxMinutes)}">↩ Home from the other end: leave by ${clock(r.leaveBy)}</span></div>` : ""}
+    ${r.noReturn ? `<div class="facts late"><span>↩ No trip home from the other end within ${fmtMins(lastQuery.maxMinutes)}</span></div>` : ""}
     <div class="journey" id="journey-${r.id}"></div>
     <nav>
       <a href="https://www.alltrails.com/explore?b_tl_lat=${n}&b_tl_lng=${wst}&b_br_lat=${s}&b_br_lng=${e}" target="_blank" rel="noopener">AllTrails nearby</a>
@@ -430,21 +451,28 @@ async function select(id, scroll) {
   selectedLayer?.casing.setStyle({ weight: 10 }).bringToFront();
   selectedLayer?.setStyle({ weight: 6, opacity: 1 }).bringToFront();
   map.fitBounds(L.latLngBounds([[r.bbox[0], r.bbox[1]], [r.bbox[2], r.bbox[3]]]).pad(0.2));
+  endsLayer.clearLayers();
+  const dot = (p, colour, label) =>
+    L.circleMarker(p, { radius: 7, color: "#fff", weight: 2, fillColor: colour, fillOpacity: 1 }).bindTooltip(label, { permanent: true, direction: "top", offset: [0, -6], className: "end-label" }).addTo(endsLayer);
+  dot(r.point, "#15803d", r.end ? "Start" : "Join here");
+  if (r.end) dot(r.end, "#b91c1c", "Finish");
 
   // The journey's legs, fetched once per route.
   const box = $(`journey-${id}`);
   if (!box || box.dataset.loaded) return;
   box.dataset.loaded = "1";
   box.textContent = "Loading the journey…";
-  try {
-    const res = await fetch("/api/journey", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...lastQuery, to: { lat: r.point[0], lng: r.point[1] } }),
-    });
+  const ask = async (extra) => {
+    const res = await fetch("/api/journey", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...lastQuery, ...extra }) });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error);
-    box.innerHTML = legs(body?.route);
+    return legs(body?.route);
+  };
+  try {
+    const there = await ask({ to: { lat: r.point[0], lng: r.point[1] } });
+    // For a linear route, the trip home from the far end, leaving when you finish.
+    const home = r.trip ? await ask({ from: { lat: r.end[0], lng: r.end[1] }, departure: new Date(r.trip.finish).toISOString() }) : "";
+    box.innerHTML = r.trip ? `<strong>There</strong>${there}<strong>Home</strong>${home || '<p class="muted">No details.</p>'}` : there;
   } catch (err) {
     box.textContent = err.message;
   }
