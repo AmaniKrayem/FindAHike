@@ -190,12 +190,18 @@ async function addWeather(list, date) {
   });
 }
 
-// One day's forecast for many points. The Met Office's own model (UKV, ~2 km over the UK) goes
-// about a week ahead; after that each value falls back to Open-Meteo's best blend of models.
+// One day's forecast for many points. The Met Office's own model (UKV, ~2 km over the UK, via
+// Open-Meteo) covers about a week; later days use Open-Meteo's best blend of models. Forecasts are
+// kept for an hour, in this browser, since Open-Meteo counts every point against a rate limit.
 const FIELDS = { code: "weather_code", max: "temperature_2m_max", min: "temperature_2m_min", rainMm: "precipitation_sum", rainChance: "precipitation_probability_max", wind: "wind_speed_10m_max", sunset: "sunset" };
-const forecastCache = new Map();
+const FORECAST_KEY = "findahike.forecasts";
+const forecastCache = new Map(
+  Object.entries(JSON.parse(localStorage.getItem(FORECAST_KEY) || "{}")).filter(([, v]) => Date.now() - v.t < 36e5),
+);
 async function forecast(points, date) {
-  const key = (p) => `${date}|${p[0].toFixed(3)},${p[1].toFixed(3)}`;
+  const days = (new Date(date) - new Date(new Date().toISOString().slice(0, 10))) / 864e5;
+  const model = days <= 6 ? "ukmo_seamless" : "best_match";
+  const key = (p) => `${date}|${model}|${p[0].toFixed(3)},${p[1].toFixed(3)}`;
   const missing = [...new Map(points.filter((p) => !forecastCache.has(key(p))).map((p) => [key(p), p])).values()];
   for (let i = 0; i < missing.length; i += 100) {
     const batch = missing.slice(i, i + 100);
@@ -203,24 +209,27 @@ async function forecast(points, date) {
       latitude: batch.map((p) => p[0].toFixed(3)).join(","),
       longitude: batch.map((p) => p[1].toFixed(3)).join(","),
       daily: Object.values(FIELDS).join(","),
-      models: "ukmo_seamless,best_match",
+      models: model,
       timezone: "Europe/London",
       start_date: date,
       end_date: date,
       wind_speed_unit: "mph",
     });
     const res = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`);
+    if (res.status === 429) throw Object.assign(new Error("The weather service is busy; trying again in a minute."), { busy: true });
     if (!res.ok) throw new Error(`Open-Meteo: ${res.status}`);
     let data = await res.json();
     if (!Array.isArray(data)) data = [data];
     data.forEach((d, j) => {
-      const day = d.daily;
-      const w = { source: day.temperature_2m_max_ukmo_seamless?.[0] != null ? "Met Office" : "Open-Meteo" };
-      for (const [name, field] of Object.entries(FIELDS)) w[name] = day[`${field}_ukmo_seamless`]?.[0] ?? day[`${field}_best_match`]?.[0] ?? null;
-      forecastCache.set(key(batch[j]), w.max == null ? null : w);
+      const w = { source: model === "ukmo_seamless" ? "Met Office" : "Open-Meteo" };
+      for (const [name, field] of Object.entries(FIELDS)) w[name] = d.daily[field]?.[0] ?? null;
+      forecastCache.set(key(batch[j]), { t: Date.now(), w: w.max == null ? null : w });
     });
   }
-  return points.map((p) => forecastCache.get(key(p)) ?? null);
+  try {
+    localStorage.setItem(FORECAST_KEY, JSON.stringify(Object.fromEntries([...forecastCache].filter(([, v]) => Date.now() - v.t < 36e5).slice(-3000))));
+  } catch {}
+  return points.map((p) => forecastCache.get(key(p))?.w ?? null);
 }
 
 // Met Office forecast pages are addressed by geohash.
@@ -404,15 +413,29 @@ const wxLayer = L.layerGroup().addTo(map);
 let radarTimer = null;
 
 const SCALES = {
-  rain: { label: "Rain on the day (mm)", get: (w) => w.rainMm, text: (v) => (v >= 0.1 ? v.toFixed(v < 10 ? 1 : 0) : ""), stops: [0, 0.5, 2, 5, 10, 20] },
+  rain: { label: "Rain on the day (mm)", get: (w) => w.rainMm, text: (v) => (v >= 0.5 ? v.toFixed(v < 10 ? 1 : 0) : ""), stops: [0.5, 2, 5, 10, 20] },
   temp: { label: "Daytime high (°C)", get: (w) => w.max, text: (v) => `${Math.round(v)}°`, stops: [-5, 0, 5, 10, 15, 20, 25] },
-  wind: { label: "Strongest wind (mph)", get: (w) => w.wind, text: (v) => `${Math.round(v)}`, stops: [0, 10, 20, 30, 40, 50] },
+  wind: { label: "Strongest wind (mph)", get: (w) => w.wind, text: (v) => `${Math.round(v)}`, stops: [5, 15, 25, 35, 45] },
 };
+// Soft colour ramps as [value, r, g, b, alpha]; values in between are blended.
+const RAMPS = {
+  rain: [[0.1, 120, 170, 230, 0], [1, 110, 160, 230, 0.35], [4, 70, 120, 220, 0.5], [10, 90, 80, 200, 0.6], [20, 130, 60, 170, 0.68]],
+  temp: [[-5, 90, 110, 200, 0.45], [2, 120, 170, 220, 0.4], [8, 150, 205, 190, 0.35], [14, 230, 215, 140, 0.4], [20, 240, 160, 90, 0.45], [26, 220, 90, 70, 0.5]],
+  wind: [[5, 170, 210, 190, 0], [12, 160, 205, 180, 0.3], [22, 230, 200, 110, 0.45], [32, 230, 140, 80, 0.55], [45, 190, 70, 90, 0.65]],
+};
+function rampRGBA(kind, v) {
+  const r = RAMPS[kind];
+  if (v <= r[0][0]) return r[0].slice(1);
+  for (let i = 1; i < r.length; i++)
+    if (v <= r[i][0]) {
+      const t = (v - r[i - 1][0]) / (r[i][0] - r[i - 1][0]);
+      return r[i].slice(1).map((c, k) => r[i - 1][k + 1] + (c - r[i - 1][k + 1]) * t);
+    }
+  return r.at(-1).slice(1);
+}
 function wxColour(kind, v) {
-  const t = (x, a, b) => Math.max(0, Math.min(1, (x - a) / (b - a)));
-  if (kind === "rain") return v < 0.1 ? "transparent" : `hsl(${205 + t(v, 0, 20) * 75} 80% ${65 - t(v, 0, 20) * 30}%)`;
-  if (kind === "temp") return `hsl(${250 - t(v, -5, 25) * 250} 75% 52%)`;
-  return `hsl(${170 - t(v, 0, 50) * 170} 70% ${50 - t(v, 30, 60) * 15}%)`;
+  const [r, g, b, a] = rampRGBA(kind, v);
+  return `rgb(${r | 0} ${g | 0} ${b | 0} / ${Math.max(a, 0.15) * 1.5})`;
 }
 
 const wxControl = L.control({ position: "topright" });
@@ -457,32 +480,59 @@ async function drawGrid(kind) {
   const seq = ++wxSeq;
   const date = $("date").value;
   const b = map.getBounds();
+  // About 20 columns across the view. The grid snaps to fixed steps so panning reuses forecasts
+  // already fetched; rows are closer in degrees so cells are roughly square on the ground.
   const span = b.getEast() - b.getWest();
-  const step = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2].find((x) => span / x <= 16) ?? 2;
+  const step = [0.02, 0.03, 0.05, 0.08, 0.1, 0.15, 0.2, 0.3, 0.5, 1].find((x) => span / x <= 18) ?? 1;
+  const latStep = step * 0.625;
+  const [i0, i1] = [Math.floor(b.getSouth() / latStep), Math.ceil(b.getNorth() / latStep)];
+  const [j0, j1] = [Math.floor(b.getWest() / step), Math.ceil(b.getEast() / step)];
+  const rows = i1 - i0 + 1;
+  const cols = j1 - j0 + 1;
   const points = [];
-  for (let lat = Math.floor(b.getSouth() / step) * step; lat < b.getNorth(); lat += step)
-    for (let lng = Math.floor(b.getWest() / step) * step; lng < b.getEast(); lng += step) points.push([lat + step / 2, lng + step / 2]);
+  for (let i = i1; i >= i0; i--) for (let j = j0; j <= j1; j++) points.push([i * latStep, j * step]);
   legend("Loading…");
   let days;
   try {
     days = await forecast(points, date);
   } catch (err) {
+    if (err.busy) setTimeout(() => seq === wxSeq && drawGrid(kind), 60e3);
     return legend(esc(err.message));
   }
   if (seq !== wxSeq) return;
   const sc = SCALES[kind];
-  wxLayer.clearLayers();
+
+  // One pixel per grid point, stretched over the map: the browser's smoothing blends the points
+  // into a continuous field. Pixel centres sit on the grid points, hence the half-step margin.
+  const canvas = document.createElement("canvas");
+  canvas.width = cols;
+  canvas.height = rows;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(cols, rows);
   const sources = new Set();
-  points.forEach((p, i) => {
-    const w = days[i];
+  points.forEach((p, k) => {
+    const w = days[k];
     const v = w && sc.get(w);
     if (v == null) return;
     sources.add(w.source);
-    const bounds = [[p[0] - step / 2, p[1] - step / 2], [p[0] + step / 2, p[1] + step / 2]];
-    L.rectangle(bounds, { pane: "weather", stroke: false, fillColor: wxColour(kind, v), fillOpacity: 0.45, interactive: false }).addTo(wxLayer);
-    const text = sc.text(v);
+    const [r, g, bl, a] = rampRGBA(kind, v);
+    img.data.set([r, g, bl, a * 255], k * 4);
+  });
+  ctx.putImageData(img, 0, 0);
+  wxLayer.clearLayers();
+  const bounds = [[(i0 - 0.5) * latStep, (j0 - 0.5) * step], [(i1 + 0.5) * latStep, (j1 + 0.5) * step]];
+  L.imageOverlay(canvas.toDataURL(), bounds, { pane: "weather", className: "wx-field", interactive: false }).addTo(wxLayer);
+
+  // A few labels, every third point.
+  points.forEach((p, k) => {
+    const row = i1 - Math.floor(k / cols);
+    const col = j0 + (k % cols);
+    if (row % 3 || col % 3) return;
+    const v = days[k] && sc.get(days[k]);
+    const text = v == null ? "" : sc.text(v);
     if (text) L.marker(p, { pane: "weather", interactive: false, icon: L.divIcon({ className: "wx-label", html: text, iconSize: [36, 14] }) }).addTo(wxLayer);
   });
+
   const day = new Date(`${date}T12:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
   legend(
     sources.size
