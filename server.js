@@ -14,14 +14,19 @@ async function loadRoutes() {
   return routes;
 }
 
-// Greater London's boundary (scripts/extract-london.py), for "stay within TfL": both ends of the
-// journey inside it means TfL fares (zones 1-6) all the way.
+// "Stay within TfL" (scripts/extract-london.py): a trail end counts if it's inside Greater London
+// or within walking distance of a fare-zone station outside it (zones 4-9: Epping, Watford,
+// Cheshunt, Dartford, Amersham...). Walking distance follows "walk to the trail": about 65 m a
+// minute as the crow flies.
 const londonFile = Bun.file(new URL("./data/london.json", import.meta.url));
 let london = null;
-async function inLondon(p) {
-  london ??= (await londonFile.exists()) ? (await londonFile.json()).rings : [];
+async function londonData() {
+  london ??= (await londonFile.exists()) ? await londonFile.json() : { rings: [], stations: [] };
+  return london;
+}
+function inRings(rings, p) {
   let inside = false;
-  for (const ring of london)
+  for (const ring of rings)
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
       const [yi, xi] = ring[i];
       const [yj, xj] = ring[j];
@@ -29,10 +34,15 @@ async function inLondon(p) {
     }
   return inside;
 }
-const londonFlags = new Map(); // route id -> [bool per access point]
-async function accessInLondon(r) {
-  if (!londonFlags.has(r.id)) londonFlags.set(r.id, await Promise.all(r.access.map(inLondon)));
-  return londonFlags.get(r.id);
+const tflFlags = new Map(); // "route|radius" -> [bool per access point]
+async function accessOnTfl(r, walkMinutes) {
+  const radiusKm = ((walkMinutes || 15) * 65) / 1000;
+  const key = `${r.id}|${radiusKm}`;
+  if (!tflFlags.has(key)) {
+    const { rings, stations } = await londonData();
+    tflFlags.set(key, r.access.map((p) => inRings(rings, p) || stations.some(([, , lat, lng]) => km(p, [lat, lng]) <= radiusKm)));
+  }
+  return tflFlags.get(key);
 }
 
 const json = (body, status = 200) => Response.json(body, { status });
@@ -83,7 +93,7 @@ async function travelTimes(q) {
   // Copy, since the trips home depend on the length range and walking pace.
   const best = Object.fromEntries(Object.entries(outBest).map(([k, v]) => [k, { ...v }]));
   const all = (await loadRoutes()).filter((r) => r.lengthKm >= minKm && r.lengthKm <= maxKm);
-  const backHits = await returnTrips({ all, outTo, best, locations, departure, travelTime, transportation, walkKmh, tflOnly });
+  const backHits = await returnTrips({ all, outTo, best, locations, departure, travelTime, transportation, walkKmh, tflOnly, walkMinutes });
   const out = { checkedPoints, hits: outHits + backHits, times: best, linearChecked: [minKm, maxKm] };
   cache.set(fullKey, out);
   return out;
@@ -97,7 +107,7 @@ async function outward({ home, mode, departure, travelTime, walkMinutes, tflOnly
   const reach = (MAX_KMH[mode] ?? 160) * (travelTime / 3600);
   const locations = [{ id: "home", coords: { lat: home.lat, lng: home.lng } }];
   for (const r of all) {
-    const inside = tflOnly ? await accessInLondon(r) : null;
+    const inside = tflOnly ? await accessOnTfl(r, walkMinutes) : null;
     r.access.forEach((p, i) => {
       if (km(origin, p) <= reach && (!inside || inside[i])) locations.push({ id: `${r.id}:${i}`, coords: { lat: p[0], lng: p[1] } });
     });
@@ -148,7 +158,7 @@ async function outward({ home, mode, departure, travelTime, walkMinutes, tflOnly
 // ("home by finish + limit, within the limit") says whether the far end works; its travel time
 // counts back from that deadline, so deadline - travel time is the latest you can leave.
 const SLOT = 30 * 60e3;
-async function returnTrips({ all, outTo, best, locations, departure, travelTime, transportation, walkKmh, tflOnly }) {
+async function returnTrips({ all, outTo, best, locations, departure, travelTime, transportation, walkKmh, tflOnly, walkMinutes }) {
   const start = new Date(departure).getTime();
   const coords = new Map(locations.map((l) => [l.id, l.coords]));
   const slots = new Map(); // finish slot (ms) -> Set of "route:end" ids to come home from
@@ -156,7 +166,7 @@ async function returnTrips({ all, outTo, best, locations, departure, travelTime,
   for (const r of all) {
     if (r.circular || !outTo[r.id]) continue;
     const walkMs = (r.lengthKm / walkKmh) * 36e5;
-    const inside = tflOnly ? await accessInLondon(r) : null;
+    const inside = tflOnly ? await accessOnTfl(r, walkMinutes) : null;
     for (const [s, e] of [["0", "1"], ["1", "0"]]) {
       if (outTo[r.id][s] == null || (inside && !inside[+e])) continue;
       const slot = Math.ceil((start + outTo[r.id][s] * 1000 + walkMs) / SLOT) * SLOT;

@@ -29,8 +29,8 @@ FEATURES = {
     "summit": ([("natural", "peak")], 150),
     "viewpoint": ([("tourism", "viewpoint")], 150),
     "castle": ([("historic", "castle")], 250),
-    "pub": ([("amenity", "pub")], 250),
-    "cafe": ([("amenity", "cafe")], 250),
+    "pub": ([("amenity", "pub")], 150),
+    "cafe": ([("amenity", "cafe")], 150),
 }
 import re
 

@@ -58,9 +58,11 @@ bun run extract       # routes, what they pass, climb (downloads ~70 terrain til
 places: the trip home from the far end, leaving after you finish, has to fit your travel time too.
 Each card shows the latest you can leave; clicking a route shows both journeys.
 
-"Stay within TfL zones" only uses trail starts and finishes inside Greater London
-(`data/london.json`), so the whole trip is on TfL fares. It's an approximation of zones 1–6: a few
-zone 6 stations are just over the boundary in Essex (Loughton, Epping), and zones 7–9 aren't included.
+"Stay within TfL zones" only uses trail starts and finishes that are inside Greater London, or
+within walking distance ("Walk to the trail") of a zone 1–9 station outside it: Epping, Watford,
+Cheshunt, Dartford, Amersham and so on (`data/london.json`, from OpenStreetMap's `fare_zone` tags).
+TravelTime still picks the fastest way there, which outside London could occasionally be a
+non-TfL bus.
 
 "Walk to the trail" sets how far TravelTime lets you walk from the last stop. Without it, it
 treats anything more than 15 minutes from a stop as unreachable.
