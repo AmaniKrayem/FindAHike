@@ -54,6 +54,14 @@ bun run extract       # routes, what they pass, climb (downloads ~70 terrain til
 3. Filter by length, circular routes, dry weather, or whether you'll finish before sunset
    (assuming you walk 4 km/h). Click a route to see it on the map and get the journey there.
 
+"Get home in the same time" (on by default) applies to routes that start and finish in different
+places: the trip home from the far end, leaving after you finish, has to fit your travel time too.
+Each card shows the latest you can leave; clicking a route shows both journeys.
+
+"Stay within TfL zones" only uses trail starts and finishes inside Greater London
+(`data/london.json`), so the whole trip is on TfL fares. It's an approximation of zones 1–6: a few
+zone 6 stations are just over the boundary in Essex (Loughton, Epping), and zones 7–9 aren't included.
+
 "Walk to the trail" sets how far TravelTime lets you walk from the last stop. Without it, it
 treats anything more than 15 minutes from a stop as unreachable.
 
@@ -65,6 +73,7 @@ public/                   The page: index.html, app.js, style.css (Leaflet map f
 scripts/extract-routes.py Routes out of a Geofabrik .osm.pbf → data/.osm-routes.json
 scripts/extract-features.py What each route passes → data/.osm-features.json
 scripts/elevation.js      Heights from SRTM tiles (data/.dem/)
+scripts/extract-london.py Greater London's boundary → data/london.json
 scripts/fetch-routes.js   → data/routes.json (from that file with --osm, or from Overpass)
 data/routes.json          The routes: name, length, circular, access points, simplified line
 ```

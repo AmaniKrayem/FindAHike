@@ -80,7 +80,7 @@ $("date").min = new Date().toISOString().slice(0, 10);
 
 function savePrefs() {
   const p = {};
-  for (const id of ["time", "mode", "walk", "max", "minKm", "maxKm", "minUp", "maxUp", "circular", "dry", "daylight", "roundtrip", "sort"]) {
+  for (const id of ["time", "mode", "walk", "max", "minKm", "maxKm", "minUp", "maxUp", "circular", "dry", "daylight", "roundtrip", "tfl", "sort"]) {
     const el = $(id);
     p[id] = el.type === "checkbox" ? el.checked : el.value;
   }
@@ -154,6 +154,7 @@ $("search").addEventListener("submit", async (e) => {
     walkKmh: WALK_KMH,
     minKm: +$("minKm").value || 0,
     maxKm: +$("maxKm").value || 1e9,
+    tflOnly: $("tfl").checked,
   };
   $("go").disabled = true;
   status("Working out travel times…");
@@ -194,7 +195,7 @@ for (const id of ["sort", "minUp", "maxUp", "circular", "dry", "daylight", "roun
   });
 // Trips home are only worked out for routes in the length range, so a new range means asking again
 // (the outward times are cached on the server, so this is quick).
-for (const id of ["minKm", "maxKm"])
+for (const id of ["minKm", "maxKm", "tfl"])
   $(id).addEventListener("change", () => {
     savePrefs();
     if (lastQuery) $("search").requestSubmit();
