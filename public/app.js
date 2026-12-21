@@ -7,11 +7,23 @@ const PREFS_KEY = "findahike.prefs";
 // ---- map ------------------------------------------------------------------------------------
 
 const map = L.map("map", { zoomControl: true }).setView([51.5, -0.12], 8);
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  maxZoom: 18,
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-}).addTo(map);
+const OSM = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+const BASEMAPS = {
+  // Stadia needs no key for pages served from localhost.
+  simple: ["Simple", "https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}{r}.png", { maxZoom: 20, attribution: `&copy; <a href="https://stadiamaps.com/">Stadia Maps</a> &copy; <a href="https://openmaptiles.org/">OpenMapTiles</a> ${OSM}` }],
+  osm: ["Detailed", "https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: OSM }],
+  topo: ["Terrain", "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", { subdomains: "abc", maxZoom: 17, attribution: `${OSM}, SRTM &copy; <a href="https://opentopomap.org">OpenTopoMap</a>` }],
+};
+let baseLayer = null;
+function setBasemap(id) {
+  const [, url, opts] = BASEMAPS[id] ?? BASEMAPS.simple;
+  baseLayer?.remove();
+  baseLayer = L.tileLayer(url, opts).addTo(map);
+}
+// Each route is drawn twice: a white casing underneath, so it stands out on any map.
+const casingLayer = L.layerGroup().addTo(map);
 const routeLayer = L.layerGroup().addTo(map);
+const ONE_COLOUR = "#c026d3";
 let homeMarker = null;
 let selectedLayer = null;
 
@@ -58,7 +70,7 @@ function savePrefs() {
     const el = $(id);
     p[id] = el.type === "checkbox" ? el.checked : el.value;
   }
-  p.wx = prefs.wx;
+  Object.assign(p, { wx: prefs.wx, basemap: prefs.basemap, oneColour: prefs.oneColour });
   localStorage.setItem(PREFS_KEY, JSON.stringify(p));
 }
 
@@ -266,9 +278,12 @@ function finishTime(r) {
 }
 const clock = (d) => d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
+const routeColour = (r) => (prefs.oneColour ? ONE_COLOUR : colourFor(r.minutes));
+// Blue (close) through purple to red (far): colours that don't appear on the base maps, unlike
+// greens (parks, terrain) and yellows (roads).
 function colourFor(minutes) {
   const t = Math.min(1, minutes / Math.max(60, lastQuery.maxMinutes));
-  return `hsl(${145 - t * 120} 70% 38%)`;
+  return `hsl(${215 + t * 140} 75% ${42 + Math.sin(t * Math.PI) * 4}%)`;
 }
 
 function render() {
@@ -295,12 +310,16 @@ function render() {
   $("results").innerHTML = shown.map(card).join("") || `<li class="empty">Nothing matches. Try a longer travel time or a wider length range.</li>`;
 
   routeLayer.clearLayers();
+  casingLayer.clearLayers();
   selectedLayer = null;
   for (const r of shown) {
-    const line = L.polyline(r.lines, { color: colourFor(r.minutes), weight: 3, opacity: 0.8 })
+    const casing = L.polyline(r.lines, { color: "#fff", weight: 6, opacity: 0.85, interactive: false });
+    casingLayer.addLayer(casing);
+    const line = L.polyline(r.lines, { color: routeColour(r), weight: 3.5, opacity: 0.95 })
       .bindTooltip(`${esc(r.name)} · ${fmtMins(r.minutes)}`, { sticky: true })
       .on("click", () => select(r.id, true));
     line.routeId = r.id;
+    line.casing = casing;
     routeLayer.addLayer(line);
   }
   const bounds = routeLayer.getLayers().length ? L.featureGroup(routeLayer.getLayers()).getBounds() : null;
@@ -358,8 +377,10 @@ async function select(id, scroll) {
   el?.classList.add("selected");
   if (scroll) el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 
-  selectedLayer?.setStyle({ weight: 3, opacity: 0.8 });
+  selectedLayer?.setStyle({ weight: 3.5, opacity: 0.95 });
+  selectedLayer?.casing.setStyle({ weight: 6 });
   selectedLayer = routeLayer.getLayers().find((l) => l.routeId === id);
+  selectedLayer?.casing.setStyle({ weight: 10 }).bringToFront();
   selectedLayer?.setStyle({ weight: 6, opacity: 1 }).bringToFront();
   map.fitBounds(L.latLngBounds([[r.bbox[0], r.bbox[1]], [r.bbox[2], r.bbox[3]]]).pad(0.2));
 
@@ -442,20 +463,35 @@ function wxColour(kind, v) {
 const wxControl = L.control({ position: "topright" });
 wxControl.onAdd = () => {
   const div = L.DomUtil.create("div", "wx-control leaflet-bar");
-  div.innerHTML = `<strong>Weather</strong>
+  div.innerHTML = `<strong>Map</strong>
+    ${Object.entries(BASEMAPS)
+      .map(([v, [l]]) => `<label><input type="radio" name="base" value="${v}"${v === (prefs.basemap || "simple") ? " checked" : ""}> ${l}</label>`)
+      .join("")}
+    <label><input type="checkbox" id="oneColour"${prefs.oneColour ? " checked" : ""}> Routes in one colour</label>
+    <strong class="wx-head">Weather</strong>
     ${[["none", "Off"], ["radar", "Rain radar (live)"], ["rain", "Rain on the day"], ["temp", "Temperature"], ["wind", "Wind"]]
       .map(([v, l]) => `<label><input type="radio" name="wx" value="${v}"${v === (prefs.wx || "none") ? " checked" : ""}> ${l}</label>`)
       .join("")}
     <div id="wxLegend"></div>`;
   L.DomEvent.disableClickPropagation(div);
-  div.addEventListener("change", () => {
-    prefs.wx = div.querySelector("input:checked").value;
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}"), wx: prefs.wx }));
-    drawWeather();
+  div.addEventListener("change", (e) => {
+    if (e.target.name === "base") {
+      prefs.basemap = e.target.value;
+      setBasemap(prefs.basemap);
+    } else if (e.target.id === "oneColour") {
+      prefs.oneColour = e.target.checked;
+      for (const l of routeLayer.getLayers()) l.setStyle({ color: routeColour(results.find((r) => r.id === l.routeId)) });
+    } else {
+      prefs.wx = e.target.value;
+      drawWeather();
+    }
+    const { basemap, oneColour, wx } = prefs;
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}"), basemap, oneColour, wx }));
   });
   return div;
 };
 wxControl.addTo(map);
+setBasemap(prefs.basemap);
 
 function legend(html) {
   document.getElementById("wxLegend").innerHTML = html;

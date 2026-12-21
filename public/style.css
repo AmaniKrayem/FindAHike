@@ -105,3 +105,4 @@ footer { margin-top: auto; padding-top: 12px; font-size: 0.75rem; color: var(--m
 .wx-scale span:first-child { border-radius: 3px 0 0 3px; } .wx-scale span:last-child { border-radius: 0 3px 3px 0; }
 .wx-label { font: 500 10px/14px system-ui, sans-serif; color: rgb(20 30 25 / 0.7); text-align: center; text-shadow: 0 0 2px rgb(255 255 255 / 0.9); }
 .wx-field { image-rendering: auto; }
+.wx-control .wx-head { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
