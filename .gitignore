@@ -6,3 +6,4 @@ data/*.osm.pbf
 data/.osm-routes.json
 .venv/
 data/.dem/
+data/.osm-features.json
