@@ -1,8 +1,9 @@
-// Downloads walking and hiking routes from OpenStreetMap (via the Overpass API) and boils each
-// one down to what the page needs: name, length, start/end, a few access points and a simplified
-// line for the map. Writes data/routes.json.
+// Builds data/routes.json from OpenStreetMap's walking and hiking routes, boiling each one down to
+// what the page needs: name, length, start/end, a few access points and a simplified line.
 //
-//   bun routes                  # the default area (south and central England)
+//   bun routes --osm            # from data/.osm-routes.json, made by scripts/extract-routes.py
+//                               # from a Geofabrik extract (the reliable way; see the README)
+//   bun routes                  # from the Overpass API instead, for the AREA below
 //   bun routes --tile 1         # smaller Overpass queries, if the server keeps timing out
 //   bun routes --offline        # build routes.json from the tiles already downloaded
 //
@@ -20,6 +21,8 @@ const tileArg = args.indexOf("--tile");
 const TILE = tileArg >= 0 ? Number(args[tileArg + 1]) : 1;
 const FRESH = args.includes("--force");
 const OFFLINE = args.includes("--offline");
+const FROM_OSM = args.includes("--osm");
+const OSM_FILE = new URL("../data/.osm-routes.json", import.meta.url);
 // Tiles are fetched nearest-first from here (central London), so the useful ones arrive first.
 const CENTRE = [51.51, -0.13];
 
@@ -142,6 +145,10 @@ function parseDistance(tag) {
   return n;
 }
 
+// The distance tag is often better than the mapped line (which may be incomplete or include
+// spurs), but it's sometimes in the wrong units or just wrong, so only trust it when it's close.
+const tagged = (tag, measured) => (tag && tag / measured < 2 && tag / measured > 0.5 ? tag : measured);
+
 function summarise(rel) {
   const ways = rel.members
     .filter((m) => m.type === "way" && m.geometry?.length > 1 && !/^(alternative|excursion|approach|connection)$/.test(m.role))
@@ -177,7 +184,7 @@ function summarise(rel) {
     operator: t.operator || null,
     website: t.website || t.url || null,
     description: t.description || null,
-    lengthKm: +(parseDistance(t.distance) ?? lengthKm).toFixed(1),
+    lengthKm: +tagged(parseDistance(t.distance), lengthKm).toFixed(1),
     circular: circular || t.roundtrip === "yes",
     bbox: [s, w, nn, e].map((x) => +x.toFixed(5)),
     access: access.map(round),
@@ -187,7 +194,7 @@ function summarise(rel) {
 
 // --- main -------------------------------------------------------------------------------------
 
-await Bun.$`mkdir -p ${CACHE_DIR.pathname}`;
+if (!FROM_OSM) await Bun.$`mkdir -p ${CACHE_DIR.pathname}`;
 const byId = new Map();
 let skipped = 0;
 
@@ -230,14 +237,27 @@ async function fetchBox([s, w, n, e], label) {
   }
 }
 
-const list = tiles();
-for (const [i, box] of list.entries())
-  for (const rel of await fetchBox(box, `${i + 1}/${list.length}`))
-    if (rel.tags?.network !== "iwn" && !byId.has(rel.id)) byId.set(rel.id, rel);
+if (FROM_OSM) {
+  // The extract's ways are stored once, by id; give each relation its members' geometry as
+  // Overpass would, one relation at a time to keep memory down.
+  const { relations, ways } = await Bun.file(OSM_FILE).json();
+  for (const rel of relations) {
+    rel.members = rel.members
+      .filter(([ref]) => ways[ref])
+      .map(([ref, role]) => ({ type: "way", ref, role, geometry: ways[ref].map(([lat, lon]) => ({ lat, lon })) }));
+    byId.set(rel.id, rel);
+  }
+} else {
+  const list = tiles();
+  for (const [i, box] of list.entries())
+    for (const rel of await fetchBox(box, `${i + 1}/${list.length}`))
+      if (rel.tags?.network !== "iwn" && !byId.has(rel.id)) byId.set(rel.id, rel);
+}
 
 const routes = [];
 for (const rel of byId.values()) {
   const r = summarise(rel);
+  rel.members = null; // free the geometry as we go
   if (r && r.lengthKm >= 1) routes.push(r);
 }
 routes.sort((a, b) => a.id - b.id);
@@ -246,7 +266,7 @@ await Bun.write(
   JSON.stringify({
     fetched: new Date().toISOString(),
     attribution: "© OpenStreetMap contributors, ODbL",
-    area: AREA,
+    source: FROM_OSM ? "Geofabrik extract" : "Overpass API",
     routes,
   }),
 );

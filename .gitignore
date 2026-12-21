@@ -2,3 +2,6 @@
 node_modules/
 data/.overpass-cache/
 .DS_Store
+data/*.osm.pbf
+data/.osm-routes.json
+.venv/

@@ -5,7 +5,7 @@ how long each one takes to get to (by public transport, train, car, bike or on f
 weather will be on the day.
 
 - **Routes** are OpenStreetMap's walking and hiking routes (`route=hiking|foot|walking` relations)
-  across southern and central England, from the Dorset coast to the Peak District.
+  across Great Britain: England, Wales and Scotland.
 - **Travel times** come from [TravelTime](https://traveltime.com/). Each route has a few access
   points (both ends, plus points along longer routes). A route counts as reachable if any of
   them is in range, and its time is the quickest one.
@@ -27,15 +27,18 @@ minute; one hike search uses a few.
 2. `cp .env.example .env` and fill both in. `.env` is gitignored.
 3. `bun start` and open <http://localhost:3000>.
 
-`data/routes.json` comes with the repo. To refresh it from OpenStreetMap:
+`data/routes.json` comes with the repo. To refresh it, download Great Britain from
+[Geofabrik](https://download.geofabrik.de/europe/great-britain.html) (about 2.2 GB) and extract
+the routes with [pyosmium](https://osmcode.org/pyosmium/):
 
 ```sh
-bun routes            # reuses tiles it has already downloaded (data/.overpass-cache/)
-bun routes --force    # downloads every tile again
+python3 -m venv .venv && .venv/bin/pip install osmium   # once
+bun run download      # data/great-britain-latest.osm.pbf (gitignored; delete it afterwards if you like)
+bun run extract       # → data/.osm-routes.json → data/routes.json, a few minutes
 ```
 
-The script uses the public Overpass API, which is often busy. It backs off and retries, so it can
-take a while. You can change the area at the top of `scripts/fetch-routes.js`.
+`bun routes` can also fetch them from the public Overpass API instead, for the area at the top of
+`scripts/fetch-routes.js`, but that server is often too busy to finish.
 
 ## Using it
 
@@ -54,7 +57,8 @@ treats anything more than 15 minutes from a stop as unreachable.
 ```
 server.js                 Serves the page, proxies TravelTime with the key from .env (localhost only)
 public/                   The page: index.html, app.js, style.css (Leaflet map from unpkg)
-scripts/fetch-routes.js   bun routes: OpenStreetMap routes → data/routes.json
+scripts/extract-routes.py Routes out of a Geofabrik .osm.pbf → data/.osm-routes.json
+scripts/fetch-routes.js   → data/routes.json (from that file with --osm, or from Overpass)
 data/routes.json          The routes: name, length, circular, access points, simplified line
 ```
 
