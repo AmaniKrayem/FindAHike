@@ -24,7 +24,7 @@ function setBasemap(id) {
 const casingLayer = L.layerGroup().addTo(map);
 const routeLayer = L.layerGroup().addTo(map);
 const endsLayer = L.layerGroup().addTo(map);
-const ONE_COLOUR = "#c026d3";
+const ONE_COLOUR = "#0d2149"; // Prussian Blue
 let homeMarker = null;
 let selectedLayer = null;
 
@@ -102,7 +102,7 @@ function showHome() {
   $("from").value = home.label;
   $("fromSaved").textContent = "Saved in this browser only.";
   homeMarker?.remove();
-  homeMarker = L.circleMarker([home.lat, home.lng], { radius: 7, color: "#fff", weight: 2, fillColor: "#1f2937", fillOpacity: 1 })
+  homeMarker = L.circleMarker([home.lat, home.lng], { radius: 8, color: "#0d2149", weight: 2.5, fillColor: "#f6ae2d", fillOpacity: 1 })
     .bindTooltip("Home")
     .addTo(map);
 }
@@ -314,11 +314,11 @@ function finishTime(r) {
 const clock = (d) => d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
 const routeColour = (r) => (prefs.oneColour ? ONE_COLOUR : colourFor(r.minutes));
-// Blue (close) through purple to red (far): colours that don't appear on the base maps, unlike
+// Bondi Blue (close) through purple to red (far): colours that don't appear on the base maps, unlike
 // greens (parks, terrain) and yellows (roads).
 function colourFor(minutes) {
   const t = Math.min(1, minutes / Math.max(60, lastQuery.maxMinutes));
-  return `hsl(${215 + t * 140} 75% ${42 + Math.sin(t * Math.PI) * 4}%)`;
+  return `hsl(${196 + t * 159} 72% ${38 + Math.sin(t * Math.PI) * 6}%)`; // from Bondi Blue
 }
 
 function render() {
@@ -454,8 +454,8 @@ async function select(id, scroll) {
   endsLayer.clearLayers();
   const dot = (p, colour, label) =>
     L.circleMarker(p, { radius: 7, color: "#fff", weight: 2, fillColor: colour, fillOpacity: 1 }).bindTooltip(label, { permanent: true, direction: "top", offset: [0, -6], className: "end-label" }).addTo(endsLayer);
-  dot(r.point, "#15803d", r.end ? "Start" : "Join here");
-  if (r.end) dot(r.end, "#b91c1c", "Finish");
+  dot(r.point, "#5b733a", r.end ? "Start" : "Join here");
+  if (r.end) dot(r.end, "#b23a2a", "Finish");
 
   // The journey's legs, fetched once per route.
   const box = $(`journey-${id}`);
