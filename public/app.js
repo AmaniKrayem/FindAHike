@@ -414,13 +414,14 @@ let radarTimer = null;
 
 const SCALES = {
   rain: { label: "Rain on the day (mm)", get: (w) => w.rainMm, text: (v) => (v >= 0.5 ? v.toFixed(v < 10 ? 1 : 0) : ""), stops: [0.5, 2, 5, 10, 20] },
-  temp: { label: "Daytime high (°C)", get: (w) => w.max, text: (v) => `${Math.round(v)}°`, stops: [-5, 0, 5, 10, 15, 20, 25] },
+  // Temperature colours stretch over the range on screen, so a 12–14° day still shows contrast.
+  temp: { label: "Daytime high (°C)", get: (w) => w.max, text: (v) => `${Math.round(v)}°`, relative: 3 },
   wind: { label: "Strongest wind (mph)", get: (w) => w.wind, text: (v) => `${Math.round(v)}`, stops: [5, 15, 25, 35, 45] },
 };
 // Soft colour ramps as [value, r, g, b, alpha]; values in between are blended.
 const RAMPS = {
   rain: [[0.1, 120, 170, 230, 0], [1, 110, 160, 230, 0.35], [4, 70, 120, 220, 0.5], [10, 90, 80, 200, 0.6], [20, 130, 60, 170, 0.68]],
-  temp: [[-5, 90, 110, 200, 0.45], [2, 120, 170, 220, 0.4], [8, 150, 205, 190, 0.35], [14, 230, 215, 140, 0.4], [20, 240, 160, 90, 0.45], [26, 220, 90, 70, 0.5]],
+  temp: [[0, 70, 120, 220, 0.5], [0.25, 110, 180, 225, 0.45], [0.5, 170, 215, 170, 0.42], [0.75, 245, 195, 100, 0.48], [1, 230, 100, 60, 0.55]],
   wind: [[5, 170, 210, 190, 0], [12, 160, 205, 180, 0.3], [22, 230, 200, 110, 0.45], [32, 230, 140, 80, 0.55], [45, 190, 70, 90, 0.65]],
 };
 function rampRGBA(kind, v) {
@@ -501,6 +502,15 @@ async function drawGrid(kind) {
   }
   if (seq !== wxSeq) return;
   const sc = SCALES[kind];
+  let scale = (v) => v;
+  let stops = sc.stops;
+  if (sc.relative) {
+    const vals = days.map((w) => w && sc.get(w)).filter((v) => v != null);
+    let [lo, hi] = [Math.min(...vals), Math.max(...vals)];
+    if (hi - lo < sc.relative) [lo, hi] = [(lo + hi - sc.relative) / 2, (lo + hi + sc.relative) / 2];
+    scale = (v) => (v - lo) / (hi - lo);
+    stops = [0, 0.25, 0.5, 0.75, 1].map((t) => lo + t * (hi - lo));
+  }
 
   // One pixel per grid point, stretched over the map: the browser's smoothing blends the points
   // into a continuous field. Pixel centres sit on the grid points, hence the half-step margin.
@@ -515,7 +525,7 @@ async function drawGrid(kind) {
     const v = w && sc.get(w);
     if (v == null) return;
     sources.add(w.source);
-    const [r, g, bl, a] = rampRGBA(kind, v);
+    const [r, g, bl, a] = rampRGBA(kind, scale(v));
     img.data.set([r, g, bl, a * 255], k * 4);
   });
   ctx.putImageData(img, 0, 0);
@@ -536,7 +546,7 @@ async function drawGrid(kind) {
   const day = new Date(`${date}T12:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
   legend(
     sources.size
-      ? `${sc.label}, ${day}<div class="wx-scale">${sc.stops.map((v) => `<span style="background:${wxColour(kind, v)}">${v}</span>`).join("")}</div><small>${[...sources].join(" + ")}</small>`
+      ? `${sc.label}, ${day}<div class="wx-scale">${stops.map((v) => `<span style="background:${wxColour(kind, scale(v))}">${Number.isInteger(v) ? v : v.toFixed(1)}</span>`).join("")}</div><small>${[...sources].join(" + ")}</small>`
       : `No forecast for ${day} yet (up to 16 days ahead)`,
   );
 }
